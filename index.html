@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111411">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>CaliTrack</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#111411;color:white;font:16px system-ui;padding:20px 16px 110px}
+h1{font-size:30px}
+h2{font-size:21px}
+span.green,.big{color:#a3ed65}
+.big{font-size:32px;font-weight:bold}
+section{background:#202622;border-radius:18px;padding:16px;margin:12px 0}
+button,input,select{font:inherit;border:0;border-radius:12px;padding:12px;min-height:48px}
+button{background:#a3ed65;color:#14210c;font-weight:bold;cursor:pointer}
+input,select{background:#333b35;color:white;width:100%;margin:8px 0}
+label{display:block;color:#bbc5bc;margin-top:8px}
+small{color:#adb8ae}
+.row{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.plus{font-size:28px;width:52px}
+.wide{width:100%;margin-top:8px}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#202622;padding:10px 5px calc(10px + env(safe-area-inset-bottom))}
+nav button{flex:1;background:transparent;color:#aaa;font-size:12px;padding:8px 2px}
+nav button.active{color:#a3ed65}
+canvas{width:100%;height:180px}
+</style>
+</head>
+<body>
+<h1>CALI<span class="green">TRACK</span></h1>
+<main id="app"></main>
+<nav id="nav"></nav>
+<script>
+const names=['Pull-ups','Push-ups','Dips'];
+const $=id=>document.getElementById(id);
+let d={sets:[],rides:[],workouts:[],weights:[],weight:0,distance:0,work:0,bike:0,rest:0,met:4.5};
+try{
+Object.assign(d,JSON.parse(localStorage.getItem('calitrack')||'{}'));
+}catch(e){}
+let tab=0,opened=-1,metric='best',kind='all';
+function save(){
+try{localStorage.setItem('calitrack',JSON.stringify(d))}
+catch(e){alert('Speicherung nicht verfügbar.')}
+}
+const today=()=>new Date().toISOString().slice(0,10);
+const sum=(a,k)=>a.reduce((n,r)=>n+(Number(r[k])||0),0);
+const elapsed=t=>t?Math.max(0,Math.floor((Date.now()-t)/1000)):0;
+const clock=s=>[Math.floor(s/3600),Math.floor(s/60)%60,s%60].map(n=>String(n).padStart(2,'0')).join(':');
+const val=id=>Number($(id).value);
+const best=n=>Math.max(0,...d.sets.filter(s=>s.exercise===n&&!s.extra).map(s=>s.reps));
+const energy=(met,s)=>d.weight>0?met*3.5*d.weight*s/12000:null;
+
+function render(){
+let h='';
+$('nav').innerHTML=['Home','Training','Bike','Statistik','Profil'].map((n,i)=>`<button class="${tab===i?'active':''}" onclick="go(${i})">${n}</button>`).join('');
+
+if(tab===0){
+h=`<section><small>Wiederholungen gesamt</small><div class="big">${sum(d.sets,'reps')}</div></section>
+<section><small>Kalorien gesamt · geschätzt</small><div class="big">${Math.round(sum(d.workouts,'kcal')+sum(d.rides,'kcal'))} kcal</div></section>
+<h2>Persönliche Rekorde</h2>
+${names.map(n=>`<section class="row"><b>${n}</b><span class="green">${best(n)} Wdh.</span></section>`).join('')}
+<section><small>Fahrrad gesamt</small><div class="big">${sum(d.rides,'km').toFixed(1)} km</div></section>
+<button class="wide" onclick="go(1)">Zum Training</button>`;
+}
+
+if(tab===1){
+h=`<section><small>Trainingsdauer</small><div class="big" id="wt"></div>
+<label>Intensität inklusive Pausen</label>
+<select onchange="d.met=Number(this.value);save()">
+${[[3.5,'Leicht'],[4.5,'Moderat'],[6,'Intensiv']].map(([m,n])=>`<option value="${m}" ${d.met===m?'selected':''}>${n}</option>`).join('')}
+</select>
+<button class="wide" onclick="work()">${d.work?'Training beenden':'Training starten'}</button></section>
+<h2>Übungen</h2>
+${names.map((n,i)=>`<section><div class="row"><div><b>${n}</b><br><small>Heute: ${sum(d.sets.filter(s=>s.exercise===n&&s.date===today()),'reps')} Wdh.</small></div><button class="plus" onclick="opened=${i};render()">+</button></div>
+${opened===i?`<label>Wiederholungen</label><input id="reps" type="number" inputmode="numeric" min="1" value="10"><label>Zusatzgewicht (kg)</label><input id="extra" type="number" inputmode="decimal" min="0" step="0.5" value="0"><button class="wide" onclick="addSet(${i})">Satz speichern</button>`:''}</section>`).join('')}
+<section class="row"><div>Pausentimer<div class="big" id="rt"></div></div><button onclick="d.rest=Date.now()+120000;save();tick()">2 Min.</button></section>`;
+}
+
+if(tab===2){
+h=`<h2>Fahrrad</h2>
+<section><small>Fahrzeit</small><div class="big" id="bt"></div>
+<label>Strecke in km</label><input id="km" type="number" inputmode="decimal" step="0.1" value="${d.distance||''}">
+<button class="wide" onclick="bike()">${d.bike?'Fahrt beenden':'Fahrt starten'}</button>
+<small>Gespeicherte Strecke, kein GPS.</small></section>
+<section><label>Fahrzeit manuell nachtragen (Minuten)</label><input id="mins" type="number" value="15"><button class="wide" onclick="recordRide(val('mins')*60)">Fahrt speichern</button></section>
+${d.rides.slice().reverse().map(r=>`<section><b>${r.km} km</b><br>${r.speed.toFixed(1)} km/h<br><small>${r.date} · ${Math.round(r.seconds/60)} Min. · ${r.kcal==null?'Keine Kalorienschätzung':Math.round(r.kcal)+' kcal geschätzt'}</small></section>`).join('')}`;
+}
+
+if(tab===3){
+h=`<h2>Kalorienverbrauch</h2><section>
+<select onchange="kind=this.value;render()">
+${[['all','Gesamt pro Tag'],['work','Krafttraining pro Einheit'],['bike','Fahrrad pro Fahrt']].map(([k,n])=>`<option value="${k}" ${kind===k?'selected':''}>${n}</option>`).join('')}
+</select><canvas id="energy"></canvas><small>Geschätzte Werte in kcal</small></section>
+<h2>Kraftentwicklung</h2>
+<select onchange="metric=this.value;render()"><option value="best" ${metric==='best'?'selected':''}>Maximum pro Satz</option><option value="volume" ${metric==='volume'?'selected':''}>Wiederholungen pro Tag</option></select>
+${names.map((n,i)=>`<section><b>${n}</b><canvas id="chart${i}"></canvas></section>`).join('')}
+<section><b>Körpergewicht</b><canvas id="weight"></canvas></section>`;
+}
+
+if(tab===4){
+h=`<h2>Dein Profil</h2><section>
+<label>Körpergewicht (kg)</label><input id="kg" type="number" step="0.1" value="${d.weight||''}">
+<label>Standard-Fahrradstrecke (km)</label><input id="distance" type="number" step="0.1" value="${d.distance||''}">
+<button class="wide" onclick="profile()">Profil speichern</button>
+<small>Dein Gewicht wird für die Kalorienschätzung benötigt.</small></section>
+<h2>Trainingsverlauf</h2>
+${d.workouts.slice().reverse().map(w=>`<section>${w.date} · ${Math.round(w.seconds/60)} Min.<br><small>${w.kcal==null?'Keine Kalorienschätzung':Math.round(w.kcal)+' kcal geschätzt'}</small></section>`).join('')}
+${d.sets.map((s,i)=>`<section class="row"><div>${s.exercise}<br><b>${s.reps} Wdh. · +${s.extra} kg</b><br><small>${s.date}</small></div><button onclick="removeSet(${i})">Löschen</button></section>`).reverse().join('')}
+<section><button class="wide" onclick="backup()">Backup exportieren</button><small>Deine Trainingsdaten werden auf diesem Gerät gespeichert.</small></section>`;
+}
+
+$('app').innerHTML=h;
+tick();
+if(tab===3)drawStats();
+}
+
+function go(i){tab=i;opened=-1;render()}
+
+function addSet(i){
+let reps=val('reps'),extra=val('extra');
+if(!Number.isInteger(reps)||reps<1||!Number.isFinite(extra)||extra<0)return alert('Bitte gültige Werte eingeben.');
+d.sets.push({exercise:names[i],reps,extra,date:today()});
+opened=-1;save();render();
+}
+
+function work(){
+if(d.work){
+let seconds=elapsed(d.work);
+if(!seconds)return;
+d.workouts.push({date:today(),seconds,kcal:energy(d.met,seconds)});
+d.work=0;
+}else{d.work=Date.now()}
+save();render();
+}
+
+function recordRide(seconds,stop=false){
+let km=val('km');
+if(!(km>0&&seconds>0&&Number.isFinite(km)&&Number.isFinite(seconds)))return alert('Bitte Strecke und Fahrzeit eingeben.');
+let speed=km*3600/seconds;
+let met=speed<16?4:speed<19?6.8:speed<22.5?8:10;
+d.rides.push({date:today(),km,seconds,speed,kcal:energy(met,seconds)});
+if(stop)d.bike=0;
+save();render();
+}
+
+function bike(){
+if(d.bike){recordRide(elapsed(d.bike),true)}
+else{
+if(!(val('km')>0))return alert('Bitte Strecke eingeben.');
+d.distance=val('km');
+d.bike=Date.now();save();render();
+}
+}
+
+function profile(){
+let kg=val('kg'),dist=val('distance');
+if(!(kg>0&&Number.isFinite(kg)&&dist>=0&&Number.isFinite(dist)))return alert('Bitte gültige Werte eingeben.');
+d.weight=kg;d.distance=dist;
+d.weights.push({date:today(),kg});
+save();render();
+}
+
+function removeSet(i){
+if(confirm('Satz löschen?')){d.sets.splice(i,1);save();render()}
+}
+
+function daily(a,k,max=false){
+let out={};
+a.filter(r=>r[k]!=null).forEach(r=>out[r.date]=max?Math.max(out[r.date]||0,r[k]):(out[r.date]||0)+r[k]);
+return Object.entries(out).sort((a,b)=>a[0].localeCompare(b[0]));
+}
+
+function chart(id,a,unit){
+let c=$(id);
+let w=c.clientWidth||280;
+c.width=w*2;c.height=360;
+let x=c.getContext('2d');
+x.scale(2,2);
+x.font='11px system-ui';
+x.fillStyle='#adb8ae';
+if(!a.length){x.fillText('Noch keine Daten',12,80);return}
+a=a.slice().sort((a,b)=>a[0].localeCompare(b[0])).slice(-10);
+let max=Math.max(4,Math.ceil(Math.max(...a.map(v=>v[1]))/4)*4);
+let left=38,right=w-15;
+for(let i=0;i<5;i++){
+let y=145-i*30;
+x.strokeStyle='#414b43';
+x.beginPath();x.moveTo(left,y);x.lineTo(right,y);x.stroke();
+x.fillText(String(max*i/4),2,y+4);
+}
+x.fillText(unit,left,12);
+let pts=a.map((v,i)=>[a.length===1?(left+right)/2:left+i*(right-left)/(a.length-1),145-v[1]/max*120]);
+x.beginPath();x.strokeStyle='#a3ed65';x.lineWidth=2;
+pts.forEach((p,i)=>i?x.lineTo(...p):x.moveTo(...p));x.stroke();
+pts.forEach((p,i)=>{
+x.beginPath();x.fillStyle='#a3ed65';x.arc(p[0],p[1],4,0,Math.PI*2);x.fill();
+x.fillText(String(Math.round(a[i][1])),p[0]-5,p[1]-9);
+});
+x.fillStyle='#adb8ae';
+x.fillText(a[0][0].slice(5),left,165);
+if(a.length>1)x.fillText(a[a.length-1][0].slice(5),right-35,165);
+}
+
+function drawStats(){
+let a=kind==='work'?d.workouts:kind==='bike'?d.rides:[...d.workouts,...d.rides];
+chart('energy',kind==='all'?daily(a,'kcal'):a.filter(r=>r.kcal!=null).map(r=>[r.date,r.kcal]),'kcal');
+names.forEach((n,i)=>chart('chart'+i,daily(d.sets.filter(s=>s.exercise===n&&(metric==='volume'||!s.extra)),'reps',metric==='best'),'Wdh.'));
+chart('weight',d.weights.map(w=>[w.date,w.kg]),'kg');
+}
+
+function backup(){
+let u=URL.createObjectURL(new Blob([JSON.stringify(d,null,2)],{type:'application/json'}));
+let a=document.createElement('a');a.href=u;a.download='CaliTrack-Backup.json';a.click();
+setTimeout(()=>URL.revokeObjectURL(u),1000);
+}
+
+function tick(){
+if($('wt'))$('wt').textContent=clock(elapsed(d.work));
+if($('bt'))$('bt').textContent=clock(elapsed(d.bike));
+if($('rt'))$('rt').textContent=clock(d.rest?Math.max(0,Math.ceil((d.rest-Date.now())/1000)):120).slice(3);
+}
+
+render();
+setInterval(tick,250);
+</script>
+</body>
+</html>
